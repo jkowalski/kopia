@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"sort"
+	"strings"
 
 	"github.com/pkg/errors"
 
@@ -329,16 +330,43 @@ func (c *Comparer) compareDirectoryEntries(ctx context.Context, entries1, entrie
 	return nil
 }
 
+// safeDiffPath converts a snapshot-derived path (built from directory entry
+// names) into a relative path that cannot escape its base directory when
+// joined: empty, "." and ".." components are dropped, so "../../x" becomes
+// "x" and "sub/../x" becomes "sub/x". Entry names are free text from the
+// repository, so joining them verbatim would let a crafted snapshot write
+// outside the Comparer's temporary directory.
+func safeDiffPath(name string) string {
+	parts := make([]string, 0, strings.Count(name, "/")+1)
+
+	for _, p := range strings.FieldsFunc(name, func(r rune) bool {
+		return r == '/' || r == filepath.Separator
+	}) {
+		if p == "." || p == ".." {
+			continue
+		}
+
+		parts = append(parts, p)
+	}
+
+	return filepath.Join(parts...)
+}
+
 func (c *Comparer) compareFiles(ctx context.Context, f1, f2 fs.File, fname string) error {
 	if c.DiffCommand == "" {
 		return nil
+	}
+
+	safeName := safeDiffPath(fname)
+	if safeName == "." {
+		return errors.Errorf("invalid file name %q", fname)
 	}
 
 	oldName := "/dev/null"
 	newName := "/dev/null"
 
 	if f1 != nil {
-		oldName = filepath.Join("old", fname)
+		oldName = filepath.Join("old", safeName)
 		oldFile := filepath.Join(c.tmpDir, oldName)
 
 		if err := downloadFile(ctx, f1, oldFile); err != nil {
@@ -349,7 +377,7 @@ func (c *Comparer) compareFiles(ctx context.Context, f1, f2 fs.File, fname strin
 	}
 
 	if f2 != nil {
-		newName = filepath.Join("new", fname)
+		newName = filepath.Join("new", safeName)
 		newFile := filepath.Join(c.tmpDir, newName)
 
 		if err := downloadFile(ctx, f2, newFile); err != nil {
